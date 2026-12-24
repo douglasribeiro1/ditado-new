@@ -1,8 +1,10 @@
 // service-worker.js
-const CACHE_NAME = 'ditado-cache-v16';
+const CACHE_NAME = 'ditado-cache-v17';
 const ASSETS = [
   '.',
   './index.html',
+  './motor.js',
+  './ditado-ia.js',
   './manifest.json'
 ];
 

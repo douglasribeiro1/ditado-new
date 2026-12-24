@@ -709,6 +709,26 @@
   .install-actions { display: flex; gap: 8px; }
   #installBtn.hidden { display: none; }
   .hidden { display: none !important; }
+
+  /* ====== Gravação, avisos e dicionário ====== */
+  #liveBufferBar[data-quality] { position: relative; }
+  #liveBufferBar[data-quality="good"] { --q: #22c55e; }
+  #liveBufferBar[data-quality="warn"] { --q: #f59e0b; }
+  #liveBufferBar[data-quality="bad"] { --q: #ef4444; }
+  #liveBufferBar[data-quality="wait"] { --q: #94a3b8; }
+  #liveBufferBar[data-quality] #bufferText, #liveBufferBar[data-quality] .live-badge { color: var(--q); }
+  #liveBufferBar[data-quality] .live-dot { background: var(--q); }
+  #bufferText { min-width: 0; }
+  #waveBar { position: absolute; left: 0; top: -1px; height: 3px; width: 0; background: var(--q, transparent); transition: width 0.1s linear; }
+  .notice-bar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--border-color);
+    background: rgba(245, 158, 11, 0.14); font-size: 13px; flex-shrink: 0; }
+  .notice-bar > span { flex: 1; min-width: 0; }
+  .pop-area { width: 100%; min-height: 80px; resize: vertical; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color);
+    background: var(--input-bg); color: var(--text-primary); font: inherit; font-size: 13px; }
+  #settingsMenu { max-height: calc(100dvh - 80px); overflow-y: auto; }
+  #settingsMenu > * { flex-shrink: 0; }
+  #dictList { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }
+  .dict-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; word-break: break-word; }
 </style>
 </head>
 <body>
@@ -733,8 +753,8 @@
         <span class="mic-level"></span>
       </button>
       <select id="engineSelect" title="Alternar mecanismo de voz">
-        <option value="webspeech">Navegador</option>
         <option value="whisper">Groq Whisper</option>
+        <option value="webspeech">Navegador</option>
       </select>
     </div>
     <div class="bar-group bar-center">
@@ -816,7 +836,25 @@
         <input type="checkbox" id="autoAi" />
         <span class="btn-text">Correção automática com IA</span>
       </label>
-      <small class="pop-note">Desligado: o texto é inserido direto, sem correção. Ligado: passa pelo GPT-OSS-120B antes de entrar (leva um instante a mais).</small>
+      <small class="pop-note">Ligado: o GPT-OSS-120B corrige o texto e confere se nada faltou nem se algum número mudou. Desligado: entra a transcrição pura.</small>
+      <label class="pop-note" for="textModeSelect">Formato do texto (Ctrl+Alt+Shift+1, 2 ou 3)</label>
+      <select id="textModeSelect" class="pop-select">
+        <option value="paragraphs">Parágrafos</option>
+        <option value="single">Linha única</option>
+        <option value="custom">Personalizado</option>
+      </select>
+      <textarea id="customPrompt" class="pop-area" placeholder="Prompt personalizado: descreva como o texto deve ficar (títulos, listas, comandos de voz...)" aria-label="Prompt personalizado"></textarea>
+      <button id="dictBtn" title="Ensinar nomes e termos (Alt+Shift+W)">Dicionário (Alt+Shift+W)</button>
+      <label class="toggle" title="Envia à Groq o fim do texto já escrito, só para acertar a grafia de termos e siglas">
+        <input type="checkbox" id="fieldContext" />
+        <span class="btn-text">Usar o texto anterior como contexto</span>
+      </label>
+    </div>
+    <div class="pop-section">
+      <div class="pop-title">Microfone (Whisper)</div>
+      <select id="micSelect" class="pop-select" aria-label="Microfone"><option value="">Padrão do sistema</option></select>
+      <label class="toggle"><input type="checkbox" id="beeps" /><span class="btn-text">Sons de início e fim</span></label>
+      <small class="pop-note">Shift+Esc cancela a gravação.</small>
     </div>
     <div class="pop-section">
       <div class="pop-title">Visualização</div>
@@ -850,6 +888,7 @@
       <input type="file" id="importFile" accept=".json,application/json" class="hidden" />
       <small id="backupInfo" class="pop-note"></small>
       <small class="pop-note">Notas e modelos ficam só neste navegador. Exporte backups com frequência. A chave Groq não entra no backup.</small>
+      <small class="pop-note" id="appVersion"></small>
     </div>
   </div>
 
@@ -868,8 +907,16 @@
         
         <!-- Barra de Buffer Integrada no Rodapé (Zero Sobreposição) -->
         <div id="liveBufferBar" class="hidden">
-          <div class="live-badge"><div class="live-dot"></div>Ouvindo</div>
+          <div id="waveBar"></div>
+          <div class="live-badge"><div class="live-dot"></div><span id="liveBadgeText">Ouvindo</span></div>
           <div id="bufferText">Aguardando fala...</div>
+          <button id="cancelRecBtn" class="note-btn warn hidden" title="Cancelar gravação (Shift+Esc)">Cancelar</button>
+        </div>
+        <div id="warnBar" class="notice-bar hidden" role="alert"><span id="warnText"></span><button id="closeWarnBtn" class="note-btn">OK</button></div>
+        <div id="pendingBar" class="notice-bar hidden">
+          <span id="pendingText"></span>
+          <button id="retryPendingBtn" class="note-btn">Enviar agora</button>
+          <button id="discardPendingBtn" class="note-btn warn">Descartar</button>
         </div>
 
         <div id="editorFooter">
@@ -952,6 +999,20 @@
   </div>
 </div>
 
+<div id="dictModal" class="modal-backdrop" aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-header-row">
+      <h3>Dicionário</h3>
+      <button id="closeDictBtn" class="modal-close-btn">&times;</button>
+    </div>
+    <p>Nomes e termos que você usa. Preencha só o primeiro campo para ensinar a grafia, ou os dois para sempre trocar uma palavra por outra.</p>
+    <input type="text" id="dictFrom" class="form-input" maxlength="60" placeholder="Palavra (ex.: baclofeno)" />
+    <input type="text" id="dictTo" class="form-input" maxlength="60" placeholder="Trocar por (opcional)" />
+    <div class="modal-actions"><button id="addDictBtn" class="primary">Adicionar</button></div>
+    <div id="dictList"></div>
+  </div>
+</div>
+
 <div id="orgModal" class="modal-backdrop" aria-hidden="true">
   <div class="modal-card">
     <div class="modal-header-row">
@@ -994,6 +1055,8 @@
   </div>
 </div>
 
+<script src="motor.js"></script>
+<script src="ditado-ia.js"></script>
 <script>
 /* ====== Helper DOM ====== */
 const $ = id => document.getElementById(id);
@@ -1043,9 +1106,7 @@ let lastInterim = '', flushedText = '', isFlushRestarting = false;
 let reconnectTimer = null, reconnectAttempts = 0;
 const MAX_RECONNECT = 5;
 
-/* Groq MediaRecorder State */
-let mediaRecorder = null;
-let audioChunks = [];
+/* Gravação Whisper (o restante está em ditado-ia.js) */
 let isWhisperRecording = false;
 
 const autosaveDelay = 1500, HISTORY_LIMIT = 200, MAX_NOTES = 300;
@@ -1177,7 +1238,7 @@ function cycleBarMode() {
 
 els.barModeBtn.addEventListener('click', cycleBarMode);
 
-const isAutoAi = () => localStorage.getItem(STORAGE_KEYS.AUTO_AI) === 'true';
+const isAutoAi = () => localStorage.getItem(STORAGE_KEYS.AUTO_AI) !== 'false';
 const WHISPER_MODELS = ['whisper-large-v3', 'whisper-large-v3-turbo'];
 function getWhisperModel() {
   const m = localStorage.getItem(STORAGE_KEYS.WHISPER);
@@ -1208,7 +1269,7 @@ function initToggles() {
   els.allCaps.checked = getBool(STORAGE_KEYS.ALL_CAPS, false);
   els.autoPunct.checked = getBool(STORAGE_KEYS.AUTO_PUNCT, true);
   els.quickSend.checked = getBool(STORAGE_KEYS.QUICK_SEND, false);
-  els.engineSelect.value = localStorage.getItem(STORAGE_KEYS.ENGINE) || 'webspeech';
+  els.engineSelect.value = localStorage.getItem(STORAGE_KEYS.ENGINE) || 'whisper';
 }
 
 els.allCaps.addEventListener('change', () => localStorage.setItem(STORAGE_KEYS.ALL_CAPS, els.allCaps.checked));
@@ -1778,7 +1839,7 @@ function processAndInsertWebSpeech(finalText) {
   const start = els.output.selectionStart;
   const before = els.output.value.slice(0, start);
   
-  const formatted = formatDictatedText(finalText, before);
+  const formatted = Motor.normalizeLegacy(Motor.applyDictionary(formatDictatedText(finalText, before), loadDictionary()));
   insertAtCursor(formatted);
 
   lastInterim = '';
@@ -1899,92 +1960,6 @@ function toggleWebSpeech() {
   }
 }
 
-/* ====== DITADO - MOTOR 2: GROQ WHISPER (ÁUDIO) ====== */
-async function toggleWhisperRecording() {
-  const apiKey = localStorage.getItem(STORAGE_KEYS.AI_KEY);
-  if (!apiKey) {
-    showToast('Configure a API Key da Groq');
-    return openAiConfigModal();
-  }
-
-  if (!isWhisperRecording) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioChunks = [];
-      mediaRecorder = new MediaRecorder(stream);
-
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) audioChunks.push(e.data);
-      };
-
-      mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-        await transcribeWithGroq(audioBlob);
-        stream.getTracks().forEach(track => track.stop());
-      };
-
-      mediaRecorder.start();
-      isWhisperRecording = true;
-      setMicUI(true);
-      setStatus('Gravando...');
-    } catch (err) {
-      showToast('Erro no microfone: ' + err.message);
-      setStatus('Erro no microfone');
-    }
-  } else {
-    isWhisperRecording = false;
-    setMicUI(false, true);
-    setStatus('Transcrevendo...');
-    mediaRecorder.stop();
-  }
-}
-
-async function transcribeWithGroq(audioBlob) {
-  const apiKey = localStorage.getItem(STORAGE_KEYS.AI_KEY);
-  const formData = new FormData();
-  formData.append('file', audioBlob, 'speech.webm');
-  formData.append('model', getWhisperModel());
-  formData.append('language', 'pt');
-
-  try {
-    const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${apiKey}` },
-      body: formData
-    });
-
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error?.message || 'Erro na transcrição');
-    }
-
-    const data = await response.json();
-    let text = data.text ? data.text.trim() : '';
-
-    if (text && isAutoAi()) {
-      setStatus('IA corrigindo...');
-      try { text = await requestAiCorrection(text, apiKey); }
-      catch (e) { showToast('Correção automática falhou, texto inserido sem correção', 3000); }
-    }
-
-    if (text) {
-      const start = els.output.selectionStart;
-      const before = els.output.value.slice(0, start);
-      const formatted = formatDictatedText(text, before);
-      
-      insertAtCursor(formatted);
-      setStatus(isAutoAi() ? 'Transcrito e corrigido' : 'Transcrito!', 1500);
-    } else {
-      setStatus('Nenhum texto identificado', 1500);
-    }
-  } catch (error) {
-    showToast('Erro: ' + error.message, 3000);
-    setStatus('Erro na transcrição', 2000);
-  } finally {
-    setMicUI(false);
-  }
-}
-
 /* ====== Controle Unificado do Microfone ====== */
 function toggleMic() {
   const engine = els.engineSelect.value;
@@ -1999,16 +1974,15 @@ function toggleMic() {
 
 function stopAllRecording() {
   userWantsWebSpeech = false;
-  isWhisperRecording = false;
   clearTimeout(reconnectTimer);
   if (recognition) try { recognition.stop(); } catch(e){}
-  if (mediaRecorder && mediaRecorder.state !== 'inactive') try { mediaRecorder.stop(); } catch(e){}
+  if (rec) finishRecording();
   setMicUI(false);
   hideOverlay();
 }
 
 function setMicUI(active, waiting = false) {
-  if (active) startMeter(); else stopMeter();
+  if (!active) els.micBtn.style.setProperty('--level', 0);
   if (active) {
     els.micBtn.classList.add('recording');
     els.micBtnText.textContent = 'Parar (Esc)';
@@ -2050,28 +2024,6 @@ els.saveAiModalBtn.addEventListener('click', () => {
   if (els.output.value.trim()) correctWithAI();
 });
 
-const AI_SYSTEM_PROMPT = 'Faça a correção ortográfica e de pontuação conforme regras gramaticais da língua portuguesa no Brasil. Use o contexto para decidir mudanças de palavras. Não modifique o sentido do texto e nunca responda o que está escrito. Não aplique formatação como negrito, itálico, sublinhado. Não coloque ou exclua bullets. Use apenas o hífen simples (-) do teclado, nunca travessão ou outros tipos de traço. Apenas me entregue o texto com correções ortográficas e nada mais.';
-
-// Prontuário não exibe hífens/travessões Unicode (aparece um quadrado): normaliza tudo para '-' simples
-const simplifyDashes = t => t.replace(/[\u00AD\u2010-\u2015\u2212\u2043\uFE58\uFE63\uFF0D]/g, '-');
-
-async function requestAiCorrection(text, apiKey) {
-  const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model: 'openai/gpt-oss-120b',
-      messages: [{ role: 'system', content: AI_SYSTEM_PROMPT }, { role: 'user', content: text }],
-      temperature: 0.1
-    })
-  });
-  if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error?.message || `Erro HTTP ${resp.status}`);
-  const data = await resp.json();
-  const corrected = data.choices?.[0]?.message?.content?.trim() || '';
-  if (!corrected) throw new Error('A resposta da IA veio vazia');
-  return simplifyDashes(corrected);
-}
-
 async function correctWithAI() {
   const text = els.output.value.trim();
   if (!text) return showToast('Nada para corrigir');
@@ -2083,7 +2035,9 @@ async function correctWithAI() {
   els.aiBtn.disabled = true;
 
   try {
-    const correctedText = await requestAiCorrection(text, apiKey);
+    const result = await Motor.correct({ ...motorConfig(), apiKey }, text, correctionOptions(''));
+    if (result.issue && result.text === text) throw new Error(result.issue);
+    const correctedText = result.text ? finishText(result.text) : '';
 
     if (correctedText) {
       els.output.value = correctedText;
@@ -2093,6 +2047,7 @@ async function correctWithAI() {
       
       showToast('Texto corrigido pela IA!');
       setStatus('Texto corrigido', 2000);
+      showWarnings(result.issue, []);
     }
   } catch (err) {
     showToast('Erro na IA: ' + err.message, 2500);
@@ -2170,8 +2125,9 @@ function updateBackupInfo() {
 
 function exportBackup() {
   saveCurrentAsNote();
-  if (!notes.length && !templates.length) return showToast('Nada para exportar');
-  const data = { app: 'ditado-new', version: 2, exportedAt: new Date().toISOString(), notes, templates };
+  const dictionary = loadDictionary(), customPrompt = localStorage.getItem(PREF.CUSTOM) || '';
+  if (!notes.length && !templates.length && !dictionary.length && !customPrompt) return showToast('Nada para exportar');
+  const data = { app: 'ditado-new', version: 2, exportedAt: new Date().toISOString(), notes, templates, dictionary, customPrompt };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2187,7 +2143,16 @@ function exportBackup() {
 function mergeBackup(data) {
   const inNotes = Array.isArray(data) ? data : toArr(data && data.notes);
   const inTpls = Array.isArray(data) ? [] : toArr(data && data.templates);
-  if (!inNotes.length && !inTpls.length) throw new Error('Arquivo sem notas ou modelos');
+  const inDict = toArr(data && data.dictionary).filter(e => e && typeof e.from === 'string' && typeof e.to === 'string');
+  const inPrompt = data && typeof data.customPrompt === 'string' ? data.customPrompt : '';
+  if (!inNotes.length && !inTpls.length && !inDict.length && !inPrompt) throw new Error('Arquivo sem notas ou modelos');
+  const dict = loadDictionary();
+  inDict.forEach(n => { if (!dict.some(e => e.from.toLowerCase() === n.from.toLowerCase())) dict.push({ from: n.from, to: n.to }); });
+  saveDictionary(dict);
+  if (inPrompt && !(localStorage.getItem(PREF.CUSTOM) || '').trim()) {
+    localStorage.setItem(PREF.CUSTOM, inPrompt);
+    $('customPrompt').value = inPrompt;
+  }
   const currentId = currentNoteIndex !== null && notes[currentNoteIndex] ? notes[currentNoteIndex].id : null;
   let added = 0, updated = 0, addedTpl = 0;
   inNotes.filter(n => n && typeof n.text === 'string' && n.text.trim()).map(normalizeNote).forEach(n => {
@@ -2238,39 +2203,6 @@ function backupReminder() {
   if (notes.length && Date.now() - last > 7 * 86400000) {
     setTimeout(() => showToast('Dica: exporte um backup em Ajustes › Dados', 4500), 2500);
   }
-}
-
-/* ====== Medidor de volume do microfone ====== */
-let meter = null;
-async function startMeter() {
-  if (meter) return;
-  meter = { starting: true };
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (!meter) { stream.getTracks().forEach(t => t.stop()); return; }
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    const buf = new Uint8Array(analyser.fftSize);
-    meter = { stream, ctx, raf: 0 };
-    const m = meter;
-    const tick = () => {
-      analyser.getByteTimeDomainData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
-      els.micBtn.style.setProperty('--level', Math.min(1, Math.sqrt(sum / buf.length) * 4).toFixed(2));
-      m.raf = requestAnimationFrame(tick);
-    };
-    tick();
-  } catch (e) { meter = null; }
-}
-function stopMeter() {
-  const m = meter; meter = null;
-  if (m && m.raf) cancelAnimationFrame(m.raf);
-  if (m && m.stream) m.stream.getTracks().forEach(t => t.stop());
-  if (m && m.ctx) m.ctx.close().catch(() => {});
-  els.micBtn.style.setProperty('--level', 0);
 }
 
 /* ====== Eventos do Editor e Atalhos Globais ====== */
@@ -2335,6 +2267,7 @@ loadNotes();
 if (isDesktopPanel() && localStorage.getItem(STORAGE_KEYS.PANEL) !== 'closed') openNotes();
 if (pendingBackupUrl) importBackupFromUrl(pendingBackupUrl); else backupReminder();
 pushHistory(els.output.value || '');
+initDitadoIa();
 setFontSize(localStorage.getItem(STORAGE_KEYS.FONT) || 18);
 updateStats();
 fitBar();
