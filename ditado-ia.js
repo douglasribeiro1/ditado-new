@@ -1,6 +1,6 @@
 /* Gravação, fila de áudios pendentes, medidor do microfone, dicionário e formato do texto.
  * Usa os globais do index.html (els, $, STORAGE_KEYS, showToast, setStatus, insertAtCursor...) e o Motor. */
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const RATE = 16000;
 
 const PREF = {
@@ -84,7 +84,8 @@ function meterSample(chunk) {
   const secs = Math.floor((rec ? rec.length : 0) / RATE);
   $('liveBadgeText').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
   els.bufferText.textContent = text + (rec && rec.liveText ? ' · ' + rec.liveText.slice(-90) : '');
-  $('waveBar').style.width = (level * 100).toFixed(0) + '%';
+  const wave = $('waveBar');
+  wave.appendChild(wave.firstElementChild).style.height = (3 + level * 19).toFixed(0) + 'px';
 }
 
 /* ====== Captura em PCM 16 kHz ====== */
@@ -209,7 +210,7 @@ function endRecordingUI() {
   $('cancelRecBtn').classList.add('hidden');
   $('liveBadgeText').textContent = 'Ouvindo';
   delete $('liveBufferBar').dataset.quality;
-  $('waveBar').style.width = '0';
+  $('waveBar').querySelectorAll('i').forEach(i => i.style.height = '');
   hideOverlay();
 }
 
@@ -363,6 +364,7 @@ function setTextMode(mode, notify = true) {
   }
   localStorage.setItem(PREF.MODE, mode);
   $('textModeSelect').value = mode;
+  updateModeInfo();
   if (notify) showToast('Formato: ' + MODE_NAMES[mode]);
 }
 
